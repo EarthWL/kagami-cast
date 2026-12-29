@@ -44,7 +44,7 @@ jobs:
             make diffutils git
           pacboy: >-
             gcc:p cmake:p ninja:p pkgconf:p nasm:p meson:p curl:p xz:p
-            openssl:p libplist:p qt6-base:p qt6-tools:p
+            openssl:p libplist:p qt6-base:p qt6-tools:p qt6-declarative:p
             gstreamer:p gst-plugins-base:p gst-plugins-good:p gst-plugins-bad:p
 
       - name: Install Inno Setup
@@ -56,6 +56,8 @@ jobs:
           gcc --version | head -1
           echo "GStreamer $(pkgconf --modversion gstreamer-1.0)"
           pacman -Q mingw-w64-ucrt-x86_64-qt6-base
+          # MSYS2 lists qt6-declarative as optional, but lupdate requires its DLLs.
+          lupdate -version || exit 1
           "/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property displayName
           ls "/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
 
@@ -94,7 +96,7 @@ jobs:
       - name: Diagnose the libobs build
         if: failure() && steps.build.outcome == 'failure'
         run: |
-          B="$(ls -d obs-plugin/.deps/obs-studio-*/build_x64 2>/dev/null | head -1)"
+          B="$(ls -d obs-plugin/.deps/obs-studio-*/build_x64 2>/dev/null | head -1 || true)"
           [ -n "$B" ] || { echo "no OBS build dir"; ls -la obs-plugin/.deps || true; exit 0; }
           VS_DIR="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath | tr -d '\r')"
           "$(cygpath -u "$VS_DIR")/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe" \

@@ -87,7 +87,7 @@ when Visual Studio is missing).
 
 ```sh
 # MSYS2 UCRT64 shell
-pacman -S --needed make diffutils mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,nasm,meson,openssl,libplist,qt6-base,qt6-tools,gstreamer,gst-plugins-base,gst-plugins-good,gst-plugins-bad}
+pacman -S --needed make diffutils mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,nasm,meson,openssl,libplist,qt6-base,qt6-tools,qt6-declarative,gstreamer,gst-plugins-base,gst-plugins-good,gst-plugins-bad}
 git clone --recurse-submodules https://github.com/EarthWL/kagami-cast.git
 cd kagami-cast
 bash build-all.sh

@@ -9,7 +9,7 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, ci/kagami-1.4.0]
     tags: ['v*']
   pull_request:
   workflow_dispatch:

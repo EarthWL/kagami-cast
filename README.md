@@ -39,6 +39,28 @@ no longer used. You can uninstall it (*Settings → Apps → Bonjour*); that als
 ends the *"This module is blocked from loading into the Local Security Authority"*
 message (`mdnsNSP.dll`) that Windows 11 shows at start-up while Bonjour is installed.
 
+## Language, theme and receiver name
+
+The panel follows the Windows display language on startup. Thai and Simplified
+Chinese are supported, with US English as the fallback. Use **Language** at the
+top right to switch immediately, even while mirroring. The choice is saved in
+`%LOCALAPPDATA%\KagamiCast\settings.ini` under `ui/language`. Select **Use Windows
+language** to follow Windows again. OBS uses its own language setting. Raw
+UxPlay diagnostics and existing log entries keep their original text.
+
+**Theme** offers **Auto**, **Light** and **Dark**. Auto follows Windows app
+colors while the panel is open and uses Light if Qt cannot detect a preference.
+New profiles start on Auto. Profiles with an existing receiver name or preset
+and no theme start on Dark to preserve the previous appearance. Theme changes
+take effect immediately and are saved under `ui/theme` in the same INI file.
+Switching either setting keeps the session, pairing PIN and log intact.
+
+**Why can't I use Thai or Chinese in the AirPlay name?** UxPlay receives the
+name through a Windows ANSI command line. Use 1–40 ASCII characters, starting
+with a letter or digit. The remaining characters may also include spaces and
+`- _ ( ) '`. Windows DNS-SD splits names at dots, so saved dots become hyphens.
+For example, use `Studio-2`.
+
 ## Use with OBS Studio
 
 Requires OBS 31 or newer.
@@ -65,7 +87,7 @@ when Visual Studio is missing).
 
 ```sh
 # MSYS2 UCRT64 shell
-pacman -S --needed make diffutils mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,nasm,meson,openssl,libplist,qt6-base,gstreamer,gst-plugins-base,gst-plugins-good,gst-plugins-bad}
+pacman -S --needed make diffutils mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,nasm,meson,openssl,libplist,qt6-base,qt6-tools,gstreamer,gst-plugins-base,gst-plugins-good,gst-plugins-bad}
 git clone --recurse-submodules https://github.com/EarthWL/kagami-cast.git
 cd kagami-cast
 bash build-all.sh
@@ -86,6 +108,48 @@ What the build does:
 | `installer/setup.iss` | Inno Setup script (English/Thai). |
 
 The product name and installer id live in `product.conf`.
+
+### Update and test translations and themes
+
+The GUI build requires Qt 6.5+ with LinguistTools and Qt Test (for tests). Run these commands in the
+UCRT64 shell from the repository root to test the panel without UxPlay or OBS.
+
+```sh
+cmake -S app -B build/app -G Ninja -DBUILD_TESTING=ON
+cmake --build build/app
+ctest --test-dir build/app --output-on-failure --no-tests=error
+```
+
+After changing UI strings, run `lupdate app/*.cpp app/*.h -locations none -ts app/translations/*.ts`.
+Use Qt Linguist to complete all three catalogs, including the English source
+copies, then rebuild and rerun the tests. CMake compiles the TS files to
+`translations/KagamiCast_<tag>.qm` next to the executable. Both the portable
+folder and installer require all three files. Keep that folder with the executable.
+
+The appearance tests run all six language and theme combinations using a
+simulated receiver. They check contrast, saved settings, status colors, PIN
+visibility, and the running process while switching languages and themes.
+Set `KAGAMI_TEST_SCREENSHOTS` to an existing absolute output directory before
+running CTest to capture the six pairing screens. The tests use the Start button
+with a stand-in for UxPlay and check that controls stay reachable at low heights.
+
+The Windows **Build** workflow runs the tests at 100% and 150% before building
+OBS and packaging. Use `KAGAMI_TEST_UI=1 bash build-all.sh` to repeat this locally.
+Screenshots are kept separately for 7 days. CI checks the four release files
+against SHA256SUMS.txt, verifies all three catalogs and compares the portable
+ZIP contents with dist/ before uploading the build artifact (30 days).
+Run **Actions → Build → Run workflow** on a ref containing these changes to build
+without a tag. The workflow has read-only repository permissions and publishes
+no GitHub release.
+
+For a Windows smoke test, try each package with the display language set to
+Simplified Chinese and the regional format set to English. With **Use Windows
+language** selected, restart and check the Chinese labels. Switch during pairing,
+verify the PIN stays visible and mirror to OBS. Reopen to check the override,
+then switch back to the Windows setting. Change Windows app colors with
+**Theme** on **Auto**, then verify that **Light** and **Dark** stay fixed when
+Windows changes. Use a test account or back up the INI
+first because both packages share the same per-user settings.
 
 ## How it works
 

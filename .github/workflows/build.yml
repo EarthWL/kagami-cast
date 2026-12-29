@@ -44,7 +44,7 @@ jobs:
             make diffutils git
           pacboy: >-
             gcc:p cmake:p ninja:p pkgconf:p nasm:p meson:p curl:p xz:p
-            openssl:p libplist:p qt6-base:p
+            openssl:p libplist:p qt6-base:p qt6-tools:p
             gstreamer:p gst-plugins-base:p gst-plugins-good:p gst-plugins-bad:p
 
       - name: Install Inno Setup
@@ -83,13 +83,16 @@ jobs:
             deps/src
           key: ${{ steps.deps-cache.outputs.cache-primary-key }}
 
-      - name: Build (build-all.sh)
+      - name: Build and test (build-all.sh)
+        id: build
+        env:
+          KAGAMI_TEST_UI: '1'
         run: bash build-all.sh
 
       # obs-plugintemplate builds libobs with OUTPUT_QUIET, so a failure there
       # shows no reason; build it again with the compiler output visible.
       - name: Diagnose the libobs build
-        if: failure()
+        if: failure() && steps.build.outcome == 'failure'
         run: |
           B="$(ls -d obs-plugin/.deps/obs-studio-*/build_x64 2>/dev/null | head -1)"
           [ -n "$B" ] || { echo "no OBS build dir"; ls -la obs-plugin/.deps || true; exit 0; }
@@ -97,6 +100,19 @@ jobs:
           "$(cygpath -u "$VS_DIR")/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe" \
             --build "$B" --target obs-frontend-api --config Debug -- -v:minimal -nologo 2>&1 \
             | grep -E 'error|warning C|Error' | head -60 || true
+
+      - name: Keep Qt test screenshots for review
+        if: always() && steps.build.outcome != 'skipped'
+        uses: actions/upload-artifact@v7
+        with:
+          name: KagamiCast-ui-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/ui-tests/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Verify release files and portable ZIP contents
+        shell: pwsh
+        run: python .github/scripts/verify_build.py
 
       - name: Check dist/ for embedded build paths
         run: |
@@ -109,7 +125,6 @@ jobs:
             echo "::error::build path found in:"; echo "$hits"; exit 1
           fi
           echo "no build paths in $(find dist -type f | wc -l) files"
-          test -f dist/obs-plugin/kagami-cast-obs/bin/64bit/kagami-cast-obs.dll
 
       - name: Summary
         run: |

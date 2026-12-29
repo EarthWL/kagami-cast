@@ -6,6 +6,7 @@
 #include <QStandardPaths>
 
 #include "MainWindow.h"
+#include "UiLanguage.h"
 
 int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
@@ -20,24 +21,29 @@ int main(int argc, char *argv[]) {
     const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     QDir().mkpath(dataDir);
 
+    QSettings settings(dataDir + QStringLiteral("/settings.ini"), QSettings::IniFormat);
+    UiLanguage language(settings);
+
     // One instance only: a second uxplay would fight over the same name and ports.
     // A lock left by a crashed instance is detected (dead PID) and taken over.
     QLockFile lock(dataDir + QStringLiteral("/instance.lock"));
     lock.setStaleLockTime(0);
     if (!lock.tryLock(200)) {
         if (lock.error() == QLockFile::LockFailedError) {
-            QMessageBox::information(nullptr, QStringLiteral(APP_DISPLAY_NAME),
-                                     QStringLiteral("โปรแกรมเปิดอยู่แล้ว — ดูที่แถบงาน (taskbar)"));
+            QMessageBox::information(
+                nullptr, QStringLiteral(APP_DISPLAY_NAME),
+                QCoreApplication::translate("Startup", "The app is already running. Check the taskbar."));
             return 0;
         }
         // PermissionError / UnknownError: the data folder itself is the problem
-        QMessageBox::warning(nullptr, QStringLiteral(APP_DISPLAY_NAME),
-                             QStringLiteral("เปิดโปรแกรมไม่ได้: เขียนไฟล์ในโฟลเดอร์นี้ไม่ได้\n%1")
-                                 .arg(QDir::toNativeSeparators(dataDir)));
+        QMessageBox::warning(
+            nullptr, QStringLiteral(APP_DISPLAY_NAME),
+            QCoreApplication::translate("Startup", "Cannot start. Unable to write to this folder:\n%1")
+                .arg(QDir::toNativeSeparators(dataDir)));
         return 1;
     }
 
-    MainWindow w(dataDir);
+    MainWindow w(dataDir, settings, language);
     w.show();
     return app.exec();
 }

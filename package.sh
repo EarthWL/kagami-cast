@@ -35,6 +35,14 @@ for f in "$APP_EXE" "$UXPLAY_EXE" "$DNSSD_DLL" "$DEPS/lib/gstreamer-1.0/libgstli
   [ -f "$f" ] || { echo "missing $f — run build-all.sh" >&2; exit 1; }
 done
 
+# Only package the catalogs for this build, never stale files from other languages.
+catalogs=()
+for tag in en-US th-TH zh-CN; do
+  qm="$SRC/build/app/translations/KagamiCast_$tag.qm"
+  [ -s "$qm" ] || { echo "missing or empty $qm — rebuild the Qt app" >&2; exit 1; }
+  catalogs+=("$qm")
+done
+
 echo ">> clean dist"
 rm -rf "$DIST"
 mkdir -p "$DIST" "$DIST/lib/gstreamer-1.0" "$DIST/libexec/gstreamer-1.0"
@@ -51,6 +59,10 @@ windeployqt6 --release --no-translations --no-opengl-sw \
   --no-system-d3d-compiler --no-system-dxc-compiler \
   --skip-plugin-types generic,networkinformation,tls \
   --dir "$DIST" "$DIST/KagamiCast.exe" >/dev/null
+
+# --no-translations above skips Qt's own catalogs. These are the app's.
+mkdir -p "$DIST/translations"
+cp "${catalogs[@]}" "$DIST/translations/"
 
 echo ">> copy GStreamer plugins (whitelist) + scanner"
 for p in $PLUGINS; do

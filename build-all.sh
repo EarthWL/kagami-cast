@@ -69,8 +69,26 @@ echo ">> minimal FFmpeg + gst-libav (skipped when already built)"
 bash "$SRC/build-deps.sh"
 
 echo ">> $APP_DISPLAY_NAME GUI (Release, set by app/CMakeLists.txt)"
-cmake -S app -B build/app -G Ninja -DAPP_DISPLAY_NAME="$APP_DISPLAY_NAME" -DCMAKE_CXX_FLAGS="$PREFIX_MAP"
+panel_args=(-DAPP_DISPLAY_NAME="$APP_DISPLAY_NAME" -DCMAKE_CXX_FLAGS="$PREFIX_MAP")
+if [[ ${KAGAMI_TEST_UI:-0} == 1 ]]; then
+  panel_args+=(-DBUILD_TESTING=ON)
+fi
+cmake -S app -B build/app -G Ninja "${panel_args[@]}"
 cmake --build build/app
+if [[ ${KAGAMI_TEST_UI:-0} == 1 ]]; then
+  for scale in 1 1.5; do
+    echo ">> Qt localization and appearance at scale $scale"
+    shots="$SRC/build/ui-tests/$scale"
+    mkdir -p "$shots"
+    QT_SCALE_FACTOR="$scale" KAGAMI_TEST_SCREENSHOTS="$(cygpath -m "$shots")" \
+      ctest --test-dir build/app --output-on-failure --no-tests=error --timeout 120
+    for locale in en-US th-TH zh-CN; do
+      for theme in light dark; do
+        test -s "$shots/$locale-$theme.png" || { echo "Missing screenshot: $locale-$theme" >&2; exit 1; }
+      done
+    done
+  done
+fi
 
 echo ">> OBS plugin (MSVC; skipped when Visual Studio with C++ is not installed)"
 # OBS plugins must be built with MSVC against OBS's own SDK, so this step uses

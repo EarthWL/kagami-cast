@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "MainWindow.h"
+#include "UiLanguage.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -7,6 +8,7 @@
 #include <QComboBox>
 #include <QDateTime>
 #include <QDir>
+#include <QEvent>
 #include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -17,7 +19,13 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
+#include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSettings>
+#include <QStyle>
+#include <QSignalBlocker>
+#include <QStyleHints>
 #include <QSysInfo>
 #include <QVBoxLayout>
 
@@ -49,18 +57,25 @@ const QString kObsPipe = QStringLiteral("\\\\.\\pipe\\kagami-cast");
 // (dnssd.dll turns them into '-', so the iPhone would show another name).
 const QRegularExpression kNameRe(QStringLiteral("^[A-Za-z0-9][A-Za-z0-9 _()'-]{0,39}$"));
 
-const qint64 kMaxLogBytes = 1024 * 1024;   // rotate session.log above 1 MB
+// QScrollArea uses the preferred height of the log to size the whole form.
+// Let the layout stretch it only when space is available.
+class LogView final : public QPlainTextEdit {
+public:
+    QSize sizeHint() const override { return minimumSizeHint().expandedTo(minimumSize()); }
+};
 
-const char *kToneColor[] = {"#888888", "#e0a44a", "#4fae5a", "#e05260"};
+const qint64 kMaxLogBytes = 1024 * 1024;   // rotate session.log above 1 MB
 
 } // namespace
 
-MainWindow::MainWindow(const QString &dataDir, QWidget *parent)
-    : QMainWindow(parent), m_dataDir(dataDir) {
+MainWindow::MainWindow(const QString &dataDir, QSettings &settings, UiLanguage &language,
+                       QWidget *parent)
+    : QMainWindow(parent), m_dataDir(dataDir), m_settings(settings), m_language(language) {
     setWindowTitle(QStringLiteral(APP_DISPLAY_NAME));
-    resize(460, 690);
+    const int frame = style()->pixelMetric(QStyle::PM_DefaultFrameWidth);
+    const int title = style()->pixelMetric(QStyle::PM_TitleBarHeight);
+    resize(QSize(580, 720).boundedTo(screen()->availableSize() - QSize(2 * frame, title + 2 * frame)));
 
-    m_settings = new QSettings(m_dataDir + QStringLiteral("/settings.ini"), QSettings::IniFormat, this);
     openLogFile();
 
     m_proc = new QProcess(this);
@@ -85,8 +100,10 @@ MainWindow::MainWindow(const QString &dataDir, QWidget *parent)
 #endif
 
     buildUi();
+    connect(qApp->styleHints(), &QStyleHints::colorSchemeChanged, this, &MainWindow::applyTheme);
+    applyTheme(qApp->styleHints()->colorScheme());
     loadSettings();
-    setStatus(QStringLiteral("หยุดอยู่"), Tone::Idle);
+    setStatus(Status::Stopped, Tone::Idle);
 }
 
 MainWindow::~MainWindow() {
@@ -100,175 +117,228 @@ MainWindow::~MainWindow() {
 
 void MainWindow::buildUi() {
     auto *central = new QWidget(this);
-    central->setStyleSheet(QStringLiteral("background:#1e1f26;"));
+    central->setObjectName("panel");
     auto *col = new QVBoxLayout(central);
     col->setContentsMargins(20, 18, 20, 18);
-    col->setSpacing(12);
+    col->setSpacing(7);
 
     auto *title = new QLabel(QStringLiteral(APP_DISPLAY_NAME));
-    title->setStyleSheet(QStringLiteral("color:#f4f4f6; font-size:20px; font-weight:600;"));
-    col->addWidget(title);
+    title->setObjectName("title");
+    auto *header = new QHBoxLayout;
+    header->addWidget(title, 1);
+    m_languageLabel = new QLabel;
+    m_languageLabel->setProperty("role", "field");
+    header->addWidget(m_languageLabel);
+    m_languageCombo = new QComboBox;
+    m_languageCombo->setProperty("compact", true);
+    m_languageLabel->setBuddy(m_languageCombo);
+    m_languageCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    // Autonyms stay recognizable even if the user picked the wrong language.
+    m_languageCombo->addItem(QString(), QStringLiteral("system"));
+    m_languageCombo->addItem(QStringLiteral("English (US)"), QStringLiteral("en-US"));
+    m_languageCombo->addItem(QStringLiteral("ไทย"), QStringLiteral("th-TH"));
+    m_languageCombo->addItem(QStringLiteral("简体中文"), QStringLiteral("zh-CN"));
+    m_languageCombo->setCurrentIndex(m_languageCombo->findData(m_language.choice()));
+    connect(m_languageCombo, &QComboBox::currentIndexChanged, this, [this] {
+        m_language.select(m_languageCombo->currentData().toString());
+    });
+    header->addWidget(m_languageCombo);
+    header->addSpacing(8);
+    m_themeLabel = new QLabel;
+    m_themeLabel->setProperty("role", "field");
+    header->addWidget(m_themeLabel);
+    m_themeCombo = new QComboBox;
+    m_themeCombo->setProperty("compact", true);
+    m_themeLabel->setBuddy(m_themeCombo);
+    m_themeCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_themeCombo->addItem(QString(), QStringLiteral("auto"));
+    m_themeCombo->addItem(QString(), QStringLiteral("light"));
+    m_themeCombo->addItem(QString(), QStringLiteral("dark"));
+    m_themeCombo->setCurrentIndex(m_themeCombo->findData(Theme::preference(m_settings)));
+    connect(m_themeCombo, &QComboBox::currentIndexChanged, this, [this] {
+        m_settings.setValue("ui/theme", m_themeCombo->currentData());
+        m_settings.sync();
+        applyTheme(qApp->styleHints()->colorScheme());
+    });
+    header->addWidget(m_themeCombo);
+    col->addLayout(header);
 
     // status row
     auto *statusRow = new QHBoxLayout;
     m_statusDot = new QLabel;
     m_statusDot->setFixedSize(12, 12);
     m_statusText = new QLabel;
-    m_statusText->setStyleSheet(QStringLiteral("color:#c9c9d1; font-size:13px;"));
     m_statusText->setWordWrap(true);
+    m_statusText->setTextFormat(Qt::PlainText);
     statusRow->addWidget(m_statusDot);
     statusRow->addWidget(m_statusText, 1);
     col->addLayout(statusRow);
 
     // PIN shown large while an iPhone is pairing (only with "require PIN")
     m_pinLabel = new QLabel;
+    m_pinLabel->setObjectName("pin");
     m_pinLabel->setAlignment(Qt::AlignCenter);
-    m_pinLabel->setStyleSheet(QStringLiteral(
-        "color:#f4f4f6; background:#2a2b34; border:1px solid #3d7eff; border-radius:8px;"
-        "font-size:30px; font-weight:700; padding:10px;"));
+    m_pinLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     m_pinLabel->hide();
     col->addWidget(m_pinLabel);
 
     auto *line = new QFrame;
-    line->setFrameShape(QFrame::HLine);
-    line->setStyleSheet(QStringLiteral("color:#33343d;"));
+    line->setObjectName("divider");
+    line->setFixedHeight(1);
     col->addWidget(line);
 
-    const QString fieldLabelCss = QStringLiteral("color:#9a9aa6; font-size:12px;");
-    const QString hintCss = QStringLiteral("color:#6b6b76; font-size:10px;");
-    const QString inputCss = QStringLiteral(
-        "background:#2a2b34; color:#f0f0f4; border:1px solid #3a3b45; border-radius:6px; padding:8px;");
-
     // device name
-    auto *nameLbl = new QLabel(QStringLiteral("ชื่อเครื่อง (ที่ iPhone เห็น)"));
-    nameLbl->setStyleSheet(fieldLabelCss);
-    col->addWidget(nameLbl);
+    m_nameLabel = new QLabel;
+    m_nameLabel->setProperty("role", "field");
+    col->addWidget(m_nameLabel);
     m_nameEdit = new QLineEdit;
     m_nameEdit->setMaxLength(40);
     m_nameEdit->setValidator(new QRegularExpressionValidator(kNameRe, m_nameEdit));
-    m_nameEdit->setStyleSheet(QStringLiteral("QLineEdit{%1}").arg(inputCss));
     connect(m_nameEdit, &QLineEdit::textChanged, this, &MainWindow::updateStartEnabled);
     col->addWidget(m_nameEdit);
-    auto *nameHint = new QLabel(QStringLiteral(
-        "ใช้ได้เฉพาะ A–Z, a–z, 0–9, เว้นวรรค และ - _ ( ) ' ไม่เกิน 40 ตัว (ภาษาไทยใช้ไม่ได้)"));
-    nameHint->setStyleSheet(hintCss);
-    nameHint->setWordWrap(true);
-    col->addWidget(nameHint);
+    m_nameHint = new QLabel;
+    m_nameHint->setProperty("role", "hint");
+    m_nameHint->setWordWrap(true);
+    col->addWidget(m_nameHint);
 
     // preset (itemData = extra uxplay arguments, space separated)
-    auto *presetLbl = new QLabel(QStringLiteral("โหมดภาพ/เสียง"));
-    presetLbl->setStyleSheet(fieldLabelCss);
-    col->addWidget(presetLbl);
+    m_presetLabel = new QLabel;
+    m_presetLabel->setProperty("role", "field");
+    col->addWidget(m_presetLabel);
     m_presetCombo = new QComboBox;
-    // หมายเหตุ: ปล่อยให้ decodebin (ค่า default) เลือก hardware decoder เองเพื่อ
-    // เลี่ยงปัญหา caps negotiation; เราคุม fps / sink / audio ซึ่งปลอดภัยและได้ผลจริง
-    m_presetCombo->addItem(QStringLiteral("สมดุล (แนะนำ) — 1080p60, เร่ง GPU"),
+    // Leave hardware decoder selection to decodebin to avoid caps negotiation issues.
+    m_presetCombo->addItem(QString(),
         QStringLiteral("-s 1920x1080@60 -fps 60 -vs d3d11videosink"));
-    m_presetCombo->addItem(QStringLiteral("หน่วงต่ำสุด — สำหรับเกม/ตอบสนองไว"),
+    m_presetCombo->addItem(QString(),
         QStringLiteral("-s 1920x1080@60 -fps 60 -vs d3d11videosink -vsync no -al 0.1"));
-    m_presetCombo->addItem(QStringLiteral("คมชัดสุด / 4K — 2160p60 (H.265)"),
+    m_presetCombo->addItem(QString(),
         QStringLiteral("-h265 -s 3840x2160@60 -fps 60 -vs d3d11videosink"));
-    m_presetCombo->addItem(QStringLiteral("เข้ากันได้สูงสุด — auto (ถ้ามีปัญหา)"),
+    m_presetCombo->addItem(QString(),
         QStringLiteral("-s 1920x1080@60 -fps 60"));
-    m_presetCombo->setStyleSheet(QStringLiteral("QComboBox{%1}").arg(inputCss));
     col->addWidget(m_presetCombo);
-    auto *presetHint = new QLabel(QStringLiteral(
-        "ทุกโหมดใช้ 60 FPS (ค่าเดิม uxplay = 30) · 3 โหมดแรกเร่งด้วย GPU (Direct3D 11) · "
-        "ถ้าภาพไม่ขึ้น ให้ลองโหมด \"เข้ากันได้สูงสุด\""));
-    presetHint->setStyleSheet(hintCss);
-    presetHint->setWordWrap(true);
-    col->addWidget(presetHint);
+    m_presetHint = new QLabel;
+    m_presetHint->setProperty("role", "hint");
+    m_presetHint->setWordWrap(true);
+    col->addWidget(m_presetHint);
 
-    const QString checkCss = QStringLiteral("color:#c9c9d1; font-size:13px;");
-    m_obsCheck = new QCheckBox(QStringLiteral("ส่งภาพเข้า OBS (ไม่เปิดหน้าต่างภาพ)"));
-    m_obsCheck->setStyleSheet(checkCss);
+    m_obsCheck = new QCheckBox;
     col->addWidget(m_obsCheck);
-    auto *obsHint = new QLabel(QStringLiteral(
-        "ต้องติดตั้งปลั๊กอิน Kagami Cast for OBS แล้วเพิ่ม Source \"Kagami Cast (iPhone / iPad)\" ใน OBS · "
-        "เสียงยังออกลำโพงตามปกติ — ถ้าจะอัดเสียงด้วย ใช้ Application Audio Capture เลือก uxplay.exe"));
-    obsHint->setStyleSheet(hintCss);
-    obsHint->setWordWrap(true);
-    col->addWidget(obsHint);
+    m_obsHint = new QLabel;
+    m_obsHint->setProperty("role", "hint");
+    m_obsHint->setWordWrap(true);
+    col->addWidget(m_obsHint);
 
     // access control
-    m_pinCheck = new QCheckBox(QStringLiteral("ต้องใส่ PIN เมื่อ iPhone เครื่องใหม่เชื่อมต่อครั้งแรก"));
-    m_pinCheck->setStyleSheet(checkCss);
+    m_pinCheck = new QCheckBox;
     col->addWidget(m_pinCheck);
-    auto *pinHint = new QLabel(QStringLiteral(
-        "แนะนำเมื่อใช้ Wi-Fi ร่วมกับคนอื่น (ออฟฟิศ ร้านกาแฟ) เพื่อกันคนอื่นส่งภาพขึ้นจอ — "
-        "PIN จะขึ้นในหน้าต่างนี้ เครื่องที่จับคู่แล้วไม่ต้องใส่ซ้ำ"));
-    pinHint->setStyleSheet(hintCss);
-    pinHint->setWordWrap(true);
-    col->addWidget(pinHint);
+    m_pinHint = new QLabel;
+    m_pinHint->setProperty("role", "hint");
+    m_pinHint->setWordWrap(true);
+    col->addWidget(m_pinHint);
 
-    m_onTop = new QCheckBox(QStringLiteral("ปักหมุดหน้าต่างนี้ไว้บนสุด"));
-    m_onTop->setStyleSheet(checkCss);
+    m_onTop = new QCheckBox;
     connect(m_onTop, &QCheckBox::toggled, this, &MainWindow::onToggleOnTop);
     col->addWidget(m_onTop);
 
     // buttons
     auto *btnRow = new QHBoxLayout;
-    m_startBtn = new QPushButton(QStringLiteral("เริ่มรับสัญญาณ"));
-    m_startBtn->setStyleSheet(QStringLiteral(
-        "QPushButton{background:#3d7eff; color:white; border:none; border-radius:8px;"
-        "padding:11px; font-size:14px; font-weight:600;}"
-        "QPushButton:hover{background:#4f8bff;}"
-        "QPushButton:disabled{background:#33343d; color:#777;}"));
+    m_startBtn = new QPushButton;
+    m_startBtn->setObjectName("start");
     connect(m_startBtn, &QPushButton::clicked, this, &MainWindow::onStart);
-    m_stopBtn = new QPushButton(QStringLiteral("หยุด"));
+    m_stopBtn = new QPushButton;
     m_stopBtn->setEnabled(false);
-    m_stopBtn->setStyleSheet(QStringLiteral(
-        "QPushButton{background:#2a2b34; color:#f0f0f4; border:1px solid #3a3b45;"
-        "border-radius:8px; padding:11px; font-size:14px;}"
-        "QPushButton:hover{background:#343541;}"
-        "QPushButton:disabled{color:#666; border-color:#2a2b30;}"));
     connect(m_stopBtn, &QPushButton::clicked, this, &MainWindow::onStop);
     btnRow->addWidget(m_startBtn, 2);
     btnRow->addWidget(m_stopBtn, 1);
     col->addLayout(btnRow);
 
     // log
-    auto *logLbl = new QLabel(QStringLiteral("บันทึกการเชื่อมต่อ"));
-    logLbl->setStyleSheet(fieldLabelCss);
-    logLbl->setToolTip(QStringLiteral("ไฟล์ log: ") +
-                       QDir::toNativeSeparators(m_dataDir + QStringLiteral("/session.log")));
-    col->addWidget(logLbl);
-    m_log = new QPlainTextEdit;
+    m_logLabel = new QLabel;
+    m_logLabel->setProperty("role", "field");
+    col->addWidget(m_logLabel);
+    m_log = new LogView;
     m_log->setReadOnly(true);
+    m_log->setMinimumHeight(60);
     m_log->setMaximumBlockCount(1000);
-    m_log->setStyleSheet(QStringLiteral(
-        "QPlainTextEdit{background:#16171c; color:#8fae8f; border:1px solid #2a2b30;"
-        "border-radius:6px; font-family:Consolas,monospace; font-size:11px; padding:6px;}"));
     col->addWidget(m_log, 1);
 
-    setCentralWidget(central);
+    // A pairing PIN can push the controls below the fold on scaled displays.
+    m_scroll = new QScrollArea(this);
+    m_scroll->setFrameShape(QFrame::NoFrame);
+    m_scroll->setWidgetResizable(true);
+    m_scroll->setWidget(central);
+    setCentralWidget(m_scroll);
+    retranslateUi();
+}
+
+void MainWindow::changeEvent(QEvent *event) {
+    QMainWindow::changeEvent(event);
+    if (event->type() == QEvent::LanguageChange)
+        retranslateUi();
+}
+
+void MainWindow::retranslateUi() {
+    const QSignalBlocker blocker(m_languageCombo);
+    const QSignalBlocker themeBlocker(m_themeCombo);
+    m_themeLabel->setText(tr("Theme"));
+    m_themeCombo->setItemText(0, tr("Auto"));
+    m_themeCombo->setItemText(1, tr("Light"));
+    m_themeCombo->setItemText(2, tr("Dark"));
+    m_languageLabel->setText(tr("Language"));
+    m_languageCombo->setItemText(0, tr("Use Windows language"));
+    m_nameLabel->setText(tr("Receiver name shown on iPhone"));
+    m_nameHint->setText(tr("Use ASCII for this receiver. Start with A-Z, a-z or 0-9. "
+                           "Spaces and - _ ( ) ' are also allowed after that. No dots. Up to 40 characters."));
+    m_presetLabel->setText(tr("Video and audio preset"));
+    m_presetCombo->setItemText(0, tr("Balanced (recommended) — 1080p60, GPU"));
+    m_presetCombo->setItemText(1, tr("Low latency — for gaming"));
+    m_presetCombo->setItemText(2, tr("Highest quality / 4K — 2160p60 (H.265)"));
+    m_presetCombo->setItemText(3, tr("Maximum compatibility — automatic"));
+    m_presetHint->setText(tr("All presets use 60 FPS (UxPlay defaults to 30). The first three use the GPU "
+                             "(Direct3D 11). If no picture appears, try Maximum compatibility."));
+    m_obsCheck->setText(tr("Send to OBS (no video window)"));
+    m_obsHint->setText(tr("Install Kagami Cast for OBS and add the source \"Kagami Cast (iPhone / iPad)\". "
+                          "Audio still plays through your speakers. To record it, select uxplay.exe "
+                          "in Application Audio Capture."));
+    m_pinCheck->setText(tr("Require a PIN the first time a device connects"));
+    m_pinHint->setText(tr("Recommended on shared Wi-Fi to prevent unwanted mirroring. "
+                          "The PIN appears here. Paired devices can reconnect without it."));
+    m_onTop->setText(tr("Keep this window on top"));
+    m_startBtn->setText(tr("Start"));
+    m_stopBtn->setText(tr("Stop"));
+    m_logLabel->setText(tr("Connection log"));
+    m_logLabel->setToolTip(tr("Log file: %1").arg(
+        QDir::toNativeSeparators(m_dataDir + QStringLiteral("/session.log"))));
+    refreshStatus();
+    showPin(m_pin);
 }
 
 void MainWindow::loadSettings() {
-    QString name = m_settings->value(QStringLiteral("name")).toString();
+    QString name = m_settings.value(QStringLiteral("name")).toString();
     name.replace(QLatin1Char('.'), QLatin1Char('-'));   // allowed up to version 1.2
     if (!kNameRe.match(name).hasMatch())
         name = defaultServerName();
     m_nameEdit->setText(name);
 
-    const int preset = m_settings->value(QStringLiteral("preset"), 0).toInt();
+    const int preset = m_settings.value(QStringLiteral("preset"), 0).toInt();
     if (preset >= 0 && preset < m_presetCombo->count())
         m_presetCombo->setCurrentIndex(preset);
 
-    m_pinCheck->setChecked(m_settings->value(QStringLiteral("requirePin"), false).toBool());
-    m_obsCheck->setChecked(m_settings->value(QStringLiteral("obsMode"), false).toBool());
-    m_onTop->setChecked(m_settings->value(QStringLiteral("alwaysOnTop"), false).toBool());
+    m_pinCheck->setChecked(m_settings.value(QStringLiteral("requirePin"), false).toBool());
+    m_obsCheck->setChecked(m_settings.value(QStringLiteral("obsMode"), false).toBool());
+    m_onTop->setChecked(m_settings.value(QStringLiteral("alwaysOnTop"), false).toBool());
     updateStartEnabled();
 }
 
 void MainWindow::saveSettings() {
     if (m_nameEdit->hasAcceptableInput())
-        m_settings->setValue(QStringLiteral("name"), serverName());
-    m_settings->setValue(QStringLiteral("preset"), m_presetCombo->currentIndex());
-    m_settings->setValue(QStringLiteral("requirePin"), m_pinCheck->isChecked());
-    m_settings->setValue(QStringLiteral("obsMode"), m_obsCheck->isChecked());
-    m_settings->setValue(QStringLiteral("alwaysOnTop"), m_onTop->isChecked());
-    m_settings->sync();
+        m_settings.setValue(QStringLiteral("name"), serverName());
+    m_settings.setValue("ui/theme", m_themeCombo->currentData());
+    m_settings.setValue(QStringLiteral("preset"), m_presetCombo->currentIndex());
+    m_settings.setValue(QStringLiteral("requirePin"), m_pinCheck->isChecked());
+    m_settings.setValue(QStringLiteral("obsMode"), m_obsCheck->isChecked());
+    m_settings.setValue(QStringLiteral("alwaysOnTop"), m_onTop->isChecked());
+    m_settings.sync();
 }
 
 void MainWindow::updateStartEnabled() {
@@ -284,13 +354,29 @@ void MainWindow::onToggleOnTop(bool on) {
     show();   // re-apply flags
 }
 
-void MainWindow::setStatus(const QString &text, Tone tone) {
-    m_statusText->setText(text);
-    m_statusDot->setStyleSheet(QStringLiteral("background:%1; border-radius:6px;")
-                                   .arg(QString::fromLatin1(kToneColor[static_cast<int>(tone)])));
+void MainWindow::applyTheme(Qt::ColorScheme system) {
+    const auto scheme = Theme::resolve(m_themeCombo->currentData().toString(), system);
+    if (scheme == m_scheme)
+        return;
+    m_scheme = scheme;
+    Theme::apply(this, scheme);
+    refreshIndicator();
+}
+
+void MainWindow::refreshIndicator() {
+    const auto color = Theme::colors(m_scheme).indicator(m_tone);
+    m_statusDot->setStyleSheet(QStringLiteral("background:%1; border-radius:6px;").arg(color.name()));
+}
+
+void MainWindow::setStatus(Status status, Tone tone) {
+    m_status = status;
+    m_tone = tone;
+    refreshStatus();
+    refreshIndicator();
 }
 
 void MainWindow::showPin(const QString &pin) {
+    m_pin = pin;
     if (pin.isEmpty()) {
         m_pinLabel->hide();
         return;
@@ -298,14 +384,56 @@ void MainWindow::showPin(const QString &pin) {
     QStringList digits;
     for (const QChar c : pin)
         digits << QString(c);
-    m_pinLabel->setText(QStringLiteral("PIN  ") + digits.join(QLatin1Char(' ')));
+    m_pinLabel->setText(tr("PIN  %1").arg(digits.join(QLatin1Char(' '))));
+    m_pinLabel->setMinimumHeight(m_pinLabel->sizeHint().height());
     m_pinLabel->show();
 }
 
-QString MainWindow::readyText() const {
-    return QStringLiteral("พร้อมรับ — บน iPhone เปิด Screen Mirroring แล้วเลือก \"%1\"\n"
-                          "ถ้า iPhone ไม่เห็นชื่อนี้: ให้อยู่ Wi-Fi วงเดียวกัน และตั้ง Wi-Fi ของเครื่องนี้เป็น Private")
-        .arg(serverName());
+// Keep the engine state independent of the current UI language. A language
+// change must not replay the log, restart uxplay or dismiss a pairing PIN.
+void MainWindow::refreshStatus() {
+    QString text;
+    switch (m_status) {
+    case Status::Stopped:     text = tr("Stopped"); break;
+    case Status::InvalidName: text = tr("Invalid receiver name."); break;
+    case Status::MissingExe:  text = tr("uxplay.exe is missing. Reinstall the app."); break;
+    case Status::Starting:    text = tr("Starting… The first start may take a moment."); break;
+    case Status::LaunchFailed:
+        text = tr("Could not start uxplay. See the log below.");
+        break;
+    case Status::Ready:
+        text = tr("Ready. On your iPhone, open Screen Mirroring and select \"%1\".\n"
+                  "If it is missing, use the same Wi-Fi network and set the PC network profile to Private.")
+                   .arg(serverName());
+        break;
+    case Status::Pairing:   text = tr("Enter the PIN below on your iPhone."); break;
+    case Status::Connected: text = tr("Connected to %1").arg(m_client); break;
+    case Status::Streaming:
+        text = tr("Mirroring %1").arg(m_client.isEmpty() ? QStringLiteral("iPhone") : m_client);
+        break;
+    case Status::Failed: text = tr("%1 See the log below.").arg(failureText()); break;
+    }
+    m_statusText->setText(text);
+}
+
+QString MainWindow::failureText() const {
+    switch (m_lastError) {
+    case Failure::MissingDll:
+        return tr("dnssd.dll is missing next to uxplay.exe. Reinstall the app.");
+    case Failure::Announcement:
+        return tr("Windows could not announce the receiver on the network. Try restarting the PC.");
+    case Failure::NoService:
+        return tr("DNS-SD is unavailable on this PC. Update Windows or install Apple Bonjour.");
+    case Failure::NameConflict:
+        return tr("This name is in use or another copy of uxplay is running. Change the name and start again.");
+    case Failure::Options:
+        return tr("Invalid options passed to uxplay.");
+    case Failure::Unknown:
+        break;
+    }
+    if (!m_lastErrorLine.isEmpty())
+        return tr("uxplay stopped: %1").arg(m_lastErrorLine);
+    return m_crashed ? tr("uxplay crashed.") : tr("uxplay exited with code %1.").arg(m_exitCode);
 }
 
 // ---------------------------------------------------------------- engine setup
@@ -457,6 +585,7 @@ int MainWindow::obsAdapter(QString *description) const {
     }
     factory->Release();
 #else
+    Q_UNUSED(luid);
     Q_UNUSED(description);
 #endif
     return found;
@@ -468,13 +597,13 @@ void MainWindow::onStart() {
     if (m_proc->state() != QProcess::NotRunning)
         return;
     if (!m_nameEdit->hasAcceptableInput()) {
-        setStatus(QStringLiteral("ชื่อเครื่องไม่ถูกต้อง"), Tone::Bad);
+        setStatus(Status::InvalidName, Tone::Bad);
         return;
     }
     const QString exe = uxplayExe();
     if (!QFileInfo::exists(exe)) {
-        appendLog(QStringLiteral("!! ไม่พบไฟล์ ") + QDir::toNativeSeparators(exe));
-        setStatus(QStringLiteral("ไม่พบ uxplay.exe — ไฟล์โปรแกรมไม่ครบ ลองติดตั้งใหม่"), Tone::Bad);
+        appendLog(tr("File not found: %1").arg(QDir::toNativeSeparators(exe)));
+        setStatus(Status::MissingExe, Tone::Bad);
         return;
     }
     saveSettings();
@@ -482,31 +611,29 @@ void MainWindow::onStart() {
     m_stopRequested = false;
     m_ready = false;
     m_client.clear();
-    m_lastError.clear();
+    m_lastError = Failure::Unknown;
     m_lastErrorLine.clear();
     m_sockets.clear();
     showPin(QString());
 
     if (m_pinCheck->isChecked() && asciiSafePath(m_dataDir).isEmpty()) {
-        appendLog(QStringLiteral(
-            "(คำเตือน: path ของโฟลเดอร์ข้อมูลมีอักษรที่ไม่ใช่ภาษาอังกฤษ จึงเก็บ key และรายชื่อเครื่อง"
-            "ที่จับคู่แล้วไม่ได้ — PIN ยังใช้ได้ แต่ป้องกันได้น้อยลง)"));
+        appendLog(tr("Warning: The data folder path contains non-ASCII characters. The key and paired "
+                     "devices cannot be saved. PIN protection is weaker."));
     }
     if (m_obsCheck->isChecked()) {
         QString gpu;
         if (obsAdapter(&gpu) >= 0)
-            appendLog(QStringLiteral("โหมด OBS: ส่งภาพจากการ์ดจอเดียวกับ OBS (%1) — ภาพจะขึ้นที่ Source "
-                                     "\"Kagami Cast\" ใน OBS").arg(gpu));
+            appendLog(tr("OBS: Using the same GPU as OBS (%1). Video will appear in the "
+                         "\"Kagami Cast\" source.").arg(gpu));
         else
-            appendLog(QStringLiteral("โหมด OBS: ยังไม่รู้ว่า OBS ใช้การ์ดจอใบไหน จึงใช้การ์ดหลักไปก่อน — "
-                                     "เปิด OBS ที่มี Source \"Kagami Cast\" แล้วกดหยุด/เริ่มใหม่ ถ้า OBS "
-                                     "แจ้งว่ารับภาพผ่าน CPU"));
+            appendLog(tr("OBS: GPU unknown. Using the default GPU. If OBS reports a CPU copy, open OBS "
+                         "with the \"Kagami Cast\" source, then stop and start mirroring again."));
     }
     const QStringList args = engineArguments();
     appendLog(QStringLiteral("$ uxplay %1").arg(args.join(QLatin1Char(' '))));
     // Set before start(): on Windows a launch failure emits errorOccurred from
     // inside start(), and its message must not be overwritten afterwards.
-    setStatus(QStringLiteral("กำลังเริ่ม… (ครั้งแรกอาจใช้เวลาสักครู่)"), Tone::Busy);
+    setStatus(Status::Starting, Tone::Busy);
     m_proc->setProcessEnvironment(engineEnvironment());
     m_proc->start(exe, args);   // see onProcessStarted / onProcessError / onProcessFinished
 }
@@ -514,7 +641,7 @@ void MainWindow::onStart() {
 void MainWindow::onStop() {
     if (m_proc->state() == QProcess::NotRunning)
         return;
-    appendLog(QStringLiteral("-- กำลังหยุด --"));
+    appendLog(tr("-- Stopping --"));
     m_stopRequested = true;
     // uxplay on Windows only reacts to console Ctrl events, not to the WM_CLOSE
     // that QProcess::terminate() sends, so terminate() would just stall the UI
@@ -536,7 +663,7 @@ void MainWindow::attachToJob() {
     if (!proc)
         return;
     if (!AssignProcessToJobObject(static_cast<HANDLE>(m_job), proc))
-        appendLog(QStringLiteral("(คำเตือน: ผูก uxplay กับหน้าต่างนี้ไม่สำเร็จ — ถ้าโปรแกรมปิดผิดปกติ uxplay อาจค้างอยู่)"));
+        appendLog(tr("Warning: Could not link uxplay to this window. It may keep running if the app crashes."));
     CloseHandle(proc);
 #endif
 }
@@ -546,8 +673,8 @@ void MainWindow::onProcessError(QProcess::ProcessError error) {
     // launch (which emits no finished signal) is handled here.
     if (error != QProcess::FailedToStart)
         return;
-    appendLog(QStringLiteral("!! เปิด uxplay ไม่สำเร็จ: ") + m_proc->errorString());
-    setStatus(QStringLiteral("เปิด uxplay ไม่สำเร็จ — ดูรายละเอียดใน log ด้านล่าง"), Tone::Bad);
+    appendLog(tr("Could not start uxplay: %1").arg(m_proc->errorString()));
+    setStatus(Status::LaunchFailed, Tone::Bad);
 }
 
 void MainWindow::onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus) {
@@ -564,21 +691,15 @@ void MainWindow::onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus
     m_sockets.clear();
 
     if (m_stopRequested) {
-        setStatus(QStringLiteral("หยุดอยู่"), Tone::Idle);
+        setStatus(Status::Stopped, Tone::Idle);
         return;
     }
     // uxplay ends every fatal path with exit(0) (cleanup() in uxplay.cpp), so the
     // exit code says nothing; the error lines it printed are the real reason.
-    QString why = m_lastError;
-    if (why.isEmpty() && !m_lastErrorLine.isEmpty())
-        why = QStringLiteral("uxplay หยุดทำงาน: ") + m_lastErrorLine;
-    if (why.isEmpty()) {
-        why = (exitStatus == QProcess::CrashExit)
-            ? QStringLiteral("uxplay หยุดทำงานผิดปกติ")
-            : QStringLiteral("uxplay ปิดตัวเอง (รหัส %1)").arg(exitCode);
-    }
-    appendLog(QStringLiteral("!! ") + why);
-    setStatus(why + QStringLiteral(" — ดูรายละเอียดใน log ด้านล่าง"), Tone::Bad);
+    m_crashed = exitStatus == QProcess::CrashExit;
+    m_exitCode = exitCode;
+    appendLog(QStringLiteral("!! ") + failureText());
+    setStatus(Status::Failed, Tone::Bad);
 }
 
 void MainWindow::onProcessStateChanged(QProcess::ProcessState state) {
@@ -644,23 +765,23 @@ void MainWindow::parseLine(const QString &line) {
     // --- fatal start-up problems: remembered, shown when uxplay exits
     // DNS-SD errors: uxplay's dnssd.dll is ours (dnssd-shim/), on Windows' own service
     if (line.contains(QLatin1String("Could not initialize dnssd library"))) {
-        m_lastError = QStringLiteral("ไม่พบไฟล์ dnssd.dll ข้าง uxplay.exe — ติดตั้งโปรแกรมใหม่");
+        m_lastError = Failure::MissingDll;
         return;
     }
     if (line.contains(QLatin1String("No DNS-SD Server found"))) {
-        m_lastError = QStringLiteral("Windows ประกาศชื่อเครื่องบนเครือข่ายไม่สำเร็จ — ลองรีสตาร์ทเครื่อง");
+        m_lastError = Failure::Announcement;
         return;
     }
     if (line.contains(QLatin1String("error code -65563"))) {   // kDNSServiceErr_ServiceNotRunning
-        m_lastError = QStringLiteral("Windows เครื่องนี้ไม่มีระบบประกาศชื่อเครื่อง (DNS-SD) — อัปเดต Windows หรือติดตั้ง Apple Bonjour");
+        m_lastError = Failure::NoService;
         return;
     }
     if (line.contains(QLatin1String("kDNSServiceErr_NameConflict"))) {
-        m_lastError = QStringLiteral("มีเครื่องอื่นในเครือข่ายใช้ชื่อนี้อยู่ หรือมี uxplay อีกตัวเปิดอยู่ — เปลี่ยนชื่อเครื่องแล้วกดเริ่มใหม่");
+        m_lastError = Failure::NameConflict;
         return;
     }
     if (line.startsWith(QLatin1String("invalid")) || line.startsWith(QLatin1String("unknown option"))) {
-        m_lastError = QStringLiteral("ค่าที่ส่งให้ uxplay ไม่ถูกต้อง");
+        m_lastError = Failure::Options;
         return;
     }
     // any other error-level line (uxplay prefixes them with "*** ERROR: ") is kept
@@ -672,7 +793,7 @@ void MainWindow::parseLine(const QString &line) {
     // --- normal session flow
     if (line.contains(QLatin1String("Initialized server socket"))) {
         m_ready = true;
-        setStatus(readyText(), Tone::Busy);
+        setStatus(Status::Ready, Tone::Busy);
         return;
     }
     QRegularExpressionMatch m = reAccepted.match(line);
@@ -687,34 +808,34 @@ void MainWindow::parseLine(const QString &line) {
             m_client.clear();
             showPin(QString());
             if (m_ready)
-                setStatus(readyText(), Tone::Busy);
+                setStatus(Status::Ready, Tone::Busy);
         }
         return;
     }
     m = rePin.match(line);
     if (m.hasMatch()) {
+        // Start may have been clicked with the header scrolled out of view.
+        m_scroll->verticalScrollBar()->setValue(0);
         showPin(m.captured(1));
-        setStatus(QStringLiteral("ใส่ PIN ด้านล่างนี้บน iPhone"), Tone::Busy);
+        setStatus(Status::Pairing, Tone::Busy);
         return;
     }
     m = reRequest.match(line);
     if (m.hasMatch()) {
         m_client = m.captured(1);
-        setStatus(QStringLiteral("เชื่อมต่อแล้ว: ") + m_client, Tone::Good);
+        setStatus(Status::Connected, Tone::Good);
         return;
     }
     if (line.contains(QLatin1String("Begin streaming to GStreamer video pipeline"))) {
         showPin(QString());
-        setStatus(QStringLiteral("กำลังแสดงภาพจาก ") +
-                      (m_client.isEmpty() ? QStringLiteral("iPhone") : m_client),
-                  Tone::Good);
+        setStatus(Status::Streaming, Tone::Good);
         return;
     }
     if (line.contains(QLatin1String("raop_rtp_mirror->running is no longer true"))) {
         if (!m_sockets.isEmpty() && !m_client.isEmpty())
-            setStatus(QStringLiteral("เชื่อมต่อแล้ว: ") + m_client, Tone::Good);
+            setStatus(Status::Connected, Tone::Good);
         else if (m_ready)
-            setStatus(readyText(), Tone::Busy);
+            setStatus(Status::Ready, Tone::Busy);
         return;
     }
 }

@@ -93,7 +93,11 @@ Name: "obsplugin"; Description: "{cm:TaskObs}"; GroupDescription: "{cm:ObsGroup}
 [Files]
 ; the portable helper scripts/README are replaced by what this installer does;
 ; the OBS plugin goes to OBS's plugin folder instead of {app}
-Source: "{#DistDir}\*"; DestDir: "{app}"; Excludes: "*.bat,*README*.txt,\obs-plugin"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#DistDir}\*"; DestDir: "{app}"; Excludes: "*.bat,*README*.txt,\obs-plugin,\translations"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Explicit files make a missing catalog a compile error, including direct ISCC builds.
+Source: "{#DistDir}\translations\KagamiCast_en-US.qm"; DestDir: "{app}\translations"; Flags: ignoreversion
+Source: "{#DistDir}\translations\KagamiCast_th-TH.qm"; DestDir: "{app}\translations"; Flags: ignoreversion
+Source: "{#DistDir}\translations\KagamiCast_zh-CN.qm"; DestDir: "{app}\translations"; Flags: ignoreversion
 #if HaveObsPlugin
 ; %ProgramData%\obs-studio\plugins: where OBS 31+ loads per-machine plugins from.
 ; Removed again on uninstall; a running OBS is offered to be closed (CloseApplications).

@@ -35,6 +35,23 @@ Kagami Cast คือหน้าต่างควบคุมบน Windows �
 (*Settings → Apps → Bonjour*) และข้อความ *"This module is blocked from loading into the Local Security
 Authority"* (`mdnsNSP.dll`) ที่ Windows 11 เด้งตอนเปิดเครื่องจะหายไปด้วย
 
+## ภาษา ธีม และชื่อเครื่อง
+
+เมื่อเปิดโปรแกรมครั้งแรก หน้าต่างควบคุมจะใช้ภาษาแสดงผลของ Windows ถ้าไม่ใช่ภาษาไทยหรือจีนตัวย่อ
+จะใช้ภาษาอังกฤษ (สหรัฐฯ) เปลี่ยนได้ทันทีที่เมนู **ภาษา** มุมขวาบน แม้กำลังรับภาพอยู่
+โปรแกรมบันทึกตัวเลือกไว้ที่ `ui/language` ใน `%LOCALAPPDATA%\KagamiCast\settings.ini`
+เลือก **ใช้ภาษาของ Windows** เพื่อกลับไปใช้ภาษาตามระบบ ปลั๊กอิน OBS ใช้ภาษาตาม OBS
+ข้อความดิบจาก UxPlay และบันทึกเก่าจะคงภาษาเดิมไว้
+
+เลือก **ธีม** ได้สามแบบ ได้แก่ **อัตโนมัติ** **สว่าง** และ **มืด** ระบบจะบันทึกไว้ที่ `ui/theme`
+ในไฟล์เดียวกัน โหมดอัตโนมัติเปลี่ยนสีตาม Windows ทันที หากตรวจไม่พบจะใช้ธีมสว่าง
+ผู้ใช้ใหม่เริ่มที่โหมดอัตโนมัติ ส่วนผู้ที่มีชื่อเครื่องหรือโหมดภาพเดิมแต่ยังไม่เคยตั้งธีมจะเริ่มที่ธีมมืด
+เปลี่ยนภาษาหรือธีมระหว่างรับภาพได้โดยไม่ต้องจับคู่ใหม่
+
+**ทำไมชื่อ AirPlay ใช้ภาษาไทยหรือจีนไม่ได้?** UxPlay รับชื่อผ่านบรรทัดคำสั่งแบบ ANSI ของ Windows
+ใช้ ASCII 1–40 ตัว ขึ้นต้นด้วย A-Z, a-z หรือ 0-9 หลังจากนั้นใช้ช่องว่างและ `- _ ( ) '` ได้ เช่น
+`Studio-2` ระบบ DNS-SD ของ Windows แยกชื่อที่จุด โปรแกรมจึงเปลี่ยนจุดในชื่อเก่าเป็นขีดกลาง
+
 ## ใช้กับ OBS Studio
 
 ต้องใช้ OBS 31 ขึ้นไป
@@ -57,13 +74,20 @@ Authority"* (`mdnsNSP.dll`) ที่ Windows 11 เด้งตอนเปิ�
 
 ```sh
 # ใน MSYS2 UCRT64 shell
-pacman -S --needed make diffutils mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,nasm,meson,openssl,libplist,qt6-base,gstreamer,gst-plugins-base,gst-plugins-good,gst-plugins-bad}
+pacman -S --needed make diffutils mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,nasm,meson,openssl,libplist,qt6-base,qt6-tools,gstreamer,gst-plugins-base,gst-plugins-good,gst-plugins-bad}
 git clone --recurse-submodules https://github.com/EarthWL/kagami-cast.git
 cd kagami-cast
 bash build-all.sh
 ```
 
 ผลลัพธ์: `dist/` (โปรแกรมแบบ portable) และ `build/release/` (ตัวติดตั้ง, zip, source archive, `SHA256SUMS.txt`)
+
+ใช้ Qt 6.5 ขึ้นไป ดู[วิธีอัปเดตคำแปลและทดสอบทั้ง 6 คู่ภาษาและธีม](README.md#update-and-test-translations-and-themes)
+
+Workflow **Build** ทดสอบที่สเกล 100% และ 150% ก่อนสร้างปลั๊กอิน OBS และแพ็กเกจ
+เรียกแบบเดียวกันได้ด้วย `KAGAMI_TEST_UI=1 bash build-all.sh` ใน MSYS2 UCRT64
+CI เก็บภาพหน้าจอแยกไว้ 7 วัน ตรวจ SHA-256 และเทียบไฟล์ใน Portable ZIP กับ `dist/`
+ก่อนเก็บชุด Build ไว้ 30 วัน โดยไม่มีขั้นตอนเผยแพร่ Release อัตโนมัติ
 
 ### รายละเอียดการ build
 - **UxPlay** เป็น git submodule ต้นฉบับ ไม่ได้แก้ — **ห้าม build แบบ `CMAKE_BUILD_TYPE=Release`**
